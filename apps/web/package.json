@@ -7,7 +7,7 @@
     "dev": "vite --host 0.0.0.0",
     "build": "vite build",
     "preview": "vite preview --host 0.0.0.0",
-    "test": "node --test src/media/mediaTypes.test.js src/media/libraryReducer.test.js src/rtc/quality.test.js"
+    "test": "node --test src/media/mediaTypes.test.js src/media/libraryReducer.test.js src/rtc/quality.test.js src/config/signalingUrl.test.js"
   },
   "dependencies": {
     "@vitejs/plugin-react": "^4.3.4",

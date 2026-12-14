@@ -6,8 +6,9 @@ import {
 } from 'lucide-react';
 import MediaLibrary from './components/library/MediaLibrary.jsx';
 import PlayerStage from './components/player/PlayerStage.jsx';
+import { resolveSignalingUrl } from './config/signalingUrl.js';
 
-const SERVER_URL = import.meta.env.VITE_SIGNALING_URL || 'http://localhost:3001';
+const SERVER_URL = resolveSignalingUrl(import.meta.env, window.location);
 
 export default function App() {
   const socketRef = useRef(null);

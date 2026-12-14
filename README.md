@@ -21,7 +21,7 @@ Open http://localhost:5173 in two browser tabs or two devices. The signalling se
 
 1. Find the LAN IP address of the computer running MediaLink.
 2. On the second device, open `http://YOUR-LAN-IP:5173`.
-3. Set the Vite client signalling URL to the server's LAN address. Create `apps/web/.env` with:
+3. The web app now finds the server automatically: same host as the page on port 3001 (so `http://YOUR-LAN-IP:5173` talks to `http://YOUR-LAN-IP:3001`), and in GitHub Codespaces it maps `…-5173.app.github.dev` to `…-3001.app.github.dev`. Only if you need something different, create `apps/web/.env` with:
 
 ```env
 VITE_SIGNALING_URL=http://YOUR-LAN-IP:3001
@@ -139,3 +139,6 @@ server/src: index.js (pairing + relay handlers), rtc.js (signal validation, ICE/
 
 ## Notes
 Sessions are held in server memory and are lost when the server restarts. Pairing codes expire after five minutes. This is a development foundation, not a hardened public deployment.
+
+## GitHub Codespaces
+Run `npm install && npm run dev`. In the **Ports** tab set port **3001 to Public** (right-click → Port Visibility → Public) and open the forwarded 5173 URL on both devices. A private port makes the browser's cross-origin call to 3001 fail the GitHub sign-in check, which shows as "Server unavailable". Both devices then talk through the Codespace, so WebRTC runs across the internet: STUN is enough on most networks, TURN may be needed on strict ones.
