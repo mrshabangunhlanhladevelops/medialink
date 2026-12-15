@@ -1,6 +1,6 @@
-# MediaLink — Phase 3: WebRTC streaming
+# MediaLink — Phase 4: remote control
 
-MediaLink is a local-media device pairing and streaming project. Milestone 1 delivered pairing (React/Vite + Express/Socket.IO, six-digit codes). Milestone 2 added the **local media library**. Milestone 3 (this build) adds **WebRTC streaming**: pick a file on the Controller and it plays on the Player. Remote playback commands (pause/seek/volume) are Phase 4 and not implemented yet.
+MediaLink is a local-media device pairing and streaming project. Milestone 1 delivered pairing (React/Vite + Express/Socket.IO, six-digit codes). Milestone 2 added the **local media library**. Milestone 3 added **WebRTC streaming**. Milestone 4 (this build) adds **remote control**: play, pause, seek, volume, mute, next/previous and live status sync over a WebRTC DataChannel, from either device.
 
 ## Requirements
 - Node.js 18.18+ (Node 20 LTS recommended)
@@ -84,6 +84,36 @@ Only paired sockets can request ICE configuration. On the same Wi-Fi no STUN/TUR
 - Reconnection: ICE restart is attempted automatically (up to 3 times) on `disconnected`/`failed`, but it is not yet tested. If the signalling socket drops, sessions end and devices must pair again.
 - `http://<LAN-IP>` pages are not secure contexts; WebRTC still works there in Chrome, but production should use HTTPS/WSS.
 
+## Remote control (Phase 4)
+
+While something is streaming, the Controller shows a **remote panel** (previous / play-pause / next, seek bar, player volume and mute). The Player's HUD has the same transport (so a Player-side remote or TV can drive playback), plus its own volume, mute and fullscreen. Images show only previous/next.
+
+**Who executes what.** The Controller owns the media file and its clock; the Player owns the speakers.
+
+| Route | Commands | Executed by |
+|---|---|---|
+| source | `PLAY` `PAUSE` `STOP` `SEEK` `NEXT` `PREVIOUS` | Controller (pausing pauses the file being captured, so the picture freezes and audio stops at the Player) |
+| output | `SET_VOLUME` `MUTE` | Player |
+| query | `GET_STATUS` | whoever receives it answers with a `STATUS` |
+
+Either device may send any command. A device that receives a command for the other route replies `ACK {ok:false, error:"WRONG_TARGET"}`.
+
+**Messages** (JSON on the `control` DataChannel, defined in `rtc/protocol.js`):
+```json
+{ "type": "SEEK", "payload": { "position": 42.5 }, "id": "c7" }
+{ "type": "ACK", "id": "c7", "payload": { "ok": true } }
+{ "type": "STATUS", "payload": { "role": "player", "volume": 0.3, "muted": false, "buffering": false, "connection": "connected", "mediaId": "media-…" } }
+{ "type": "STATUS", "payload": { "role": "controller", "state": "playing", "mediaId": "media-…", "kind": "video", "position": 12.3, "duration": 90 } }
+```
+Every incoming message is validated (types, ranges, size ≤ 4 KB); invalid commands are answered `INVALID_PAYLOAD` and never executed, and a flood above 60 messages/second is dropped. Status is pushed every second and immediately after a change; the volume shown on the Controller is what the Player *reports*, not what was requested.
+
+`NEXT` moves along the queue (starts the first item if idle, reports `END_OF_QUEUE` at the end). `PREVIOUS` restarts the current item if more than 3 s in, otherwise goes back (`media/playbackNav.js`).
+
+### Known limits (Phase 4)
+- Pause/seek act on the Controller's copy of the file; there is no buffer on the Player, so after a seek the picture resumes after a short re-sync.
+- Image slideshows (timed auto-advance) are Phase 6.
+- Volume is the Player's `<video>` volume; the device's own system volume still applies on top.
+
 ## Architecture (web)
 
 ```
@@ -98,7 +128,8 @@ apps/web/src
 │   ├── ControllerPeer.js         offerer; persistent senders; ICE restart
 │   ├── PlayerPeer.js             answerer; receives tracks + control channel
 │   ├── capture.js                MediaItem -> MediaStream (element/canvas capture)
-│   ├── protocol.js               control-channel messages + validation
+│   ├── protocol.js               command/status/ACK protocol + validation
+│   ├── ControlChannel.js         DataChannel wrapper: ACK correlation, timeouts, flood limit
 │   ├── stats.js / quality.js     getStats polling, quality classification
 ├── media/                        platform-neutral media layer (no React imports)
 │   ├── mediaTypes.js             classification, formatting, id generation
@@ -111,7 +142,7 @@ apps/web/src
 │   │   └── index.js              adapter registry
 │   └── *.test.js                 node:test unit tests
 ├── components/library/           MediaLibrary, LibraryToolbar, MediaCard, QueuePanel, PreviewModal
-├── components/stream/StreamBar.jsx   controller streaming status
+├── components/stream/               StreamBar, RemoteControl, TransportBar (shared by both devices)
 └── components/player/PlayerStage.jsx player rendering, fullscreen, HUD
 
 server/src: index.js (pairing + relay handlers), rtc.js (signal validation, ICE/TURN config, rate limiter)
@@ -120,10 +151,11 @@ server/src: index.js (pairing + relay handlers), rtc.js (signal validation, ICE/
 **Platform adapter contract** (see `browserFileAdapter.js`): `canHandle(item)`, `pickFiles()`, `getPlayableUrl(item)`, `release(item)`, `releaseAll()`. A `MediaItem.source` is `{type:'browser-file', file}` on the web; the React Native adapter will provide `{type:'android-uri', uri}` and register itself in `adapters/index.js`. UI, queue and the future command protocol only use `MediaItem` and `toPublicDescriptor()`, which never exposes file paths or the `File` object.
 
 ## Testing status
-- `npm test`: server 8 tests (signal validation, TURN credential generation, rate limiter) and web 16 tests (media logic, quality classification, control protocol) — passing.
-- `npm run build`: passing.
-- Automated two-browser run (headless Chromium, real WebRTC over loopback, `STUN_URLS=""`): stream buttons disabled until paired; WebM streamed and decoded with advancing playback; audio audible at the player while the controller element is muted; switching video → audio → image on the same connection; stop returns the player to idle; queue auto-advance; session end tears down streaming; no console errors. Phase 2 library checks also still pass.
-- **Not yet tested:** two real phones/devices on Wi-Fi, TURN relay, STUN across networks, ICE restart after a network drop, Safari/Firefox, HEVC/MKV sources, long (hour-long) files, background/lock-screen behaviour on Android. Please try Android Chrome on both devices and report results.
+- `npm test`: server 8 tests and web 30 tests (media logic, quality classification, protocol validation of every command, ControlChannel ACK/timeout/flood behaviour, queue navigation, signalling URL) — passing. `npm run build`: passing.
+- Automated two-browser runs (headless Chromium, real WebRTC over loopback, `STUN_URLS=""`):
+  - Phase 4 (25 checks): pause freezes the Player's picture (mean pixel change 0.01 vs 15.04 while playing) and shows a Paused badge; play resumes; seek from either device lands on the requested second; volume and mute are applied on the Player and the Controller shows the Player-reported values; pause/play/seek/next sent *from the Player* drive the Controller; next/previous along the queue with a clear message at the end; images hide seek/play; stop clears the remote panel; no console errors.
+  - Phase 3 streaming run repeated after the changes — still passing.
+- **Not yet tested:** two real devices on Wi-Fi, TURN relay, ICE restart after a network drop, Safari/Firefox, HEVC/MKV, long files, Android background behaviour.
 
 ## Current scope
 - [x] React/Vite foundation
@@ -134,8 +166,8 @@ server/src: index.js (pairing + relay handlers), rtc.js (signal validation, ICE/
 - [x] Local media library (browse, categories, metadata, thumbnails, search/filter/sort, multi-select, queue, preview)
 - [ ] Saved/named playlists (needs persistent file access — Android adapter / File System Access handles)
 - [x] WebRTC negotiation, ICE exchange, STUN/TURN config, media transport, player rendering
-- [ ] Remote playback command channel  ← next (Phase 4)
-- [ ] React Native Android client
+- [x] Remote playback command channel (commands, status sync, seek, volume, queue navigation)
+- [ ] React Native Android client  ← next (Phase 5)
 
 ## Notes
 Sessions are held in server memory and are lost when the server restarts. Pairing codes expire after five minutes. This is a development foundation, not a hardened public deployment.

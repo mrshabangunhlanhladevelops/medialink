@@ -4,10 +4,20 @@ import { useMediaLibrary } from '../../hooks/useMediaLibrary.js';
 import { defaultAdapter } from '../../media/adapters/index.js';
 import { useControllerStreaming } from '../../hooks/useControllerStreaming.js';
 import StreamBar from '../stream/StreamBar.jsx';
+import RemoteControl from '../stream/RemoteControl.jsx';
+import { resolveRelative } from '../../media/playbackNav.js';
+import { routeOf } from '../../rtc/protocol.js';
 import LibraryToolbar from './LibraryToolbar.jsx';
 import MediaCard from './MediaCard.jsx';
 import PreviewModal from './PreviewModal.jsx';
 import QueuePanel from './QueuePanel.jsx';
+
+const COMMAND_ERRORS = {
+  END_OF_QUEUE: 'That was the last item in the queue.', EMPTY_QUEUE: 'The queue is empty.', NOTHING_PLAYING: 'Nothing is playing.',
+  NOT_SEEKABLE: 'This item cannot be seeked.', NOT_CONNECTED: 'The player is not connected.', TIMEOUT: 'The player did not respond.',
+  BLOCKED: 'The browser blocked playback. Tap Play again.', UNKNOWN_MEDIA: 'That item is no longer in the library.'
+};
+const describeCommandError = (code) => COMMAND_ERRORS[code] || 'The command could not be completed.';
 
 function describeAdd({ added, duplicates, rejected }) {
   const parts = [];
@@ -30,16 +40,63 @@ export default function MediaLibrary({ socket, paired }) {
     const result = await streamingRef.current.start(item);
     if (!result.ok) setStreamError(result.error);
     setStreamBusy(false);
+    return result;
   }, []);
 
-  // When a video/audio finishes, continue with the next item in the queue.
-  const handleMediaEnded = useCallback((endedId) => {
+  // Source commands (PLAY, PAUSE, STOP, SEEK, NEXT, PREVIOUS) run here, whether they come from this
+  // device's own buttons or arrive from the player over the DataChannel.
+  const executeSource = useCallback(async (type, payload = {}) => {
+    const live = streamingRef.current;
+    const nowId = live.snapshot.nowStreaming?.id ?? null;
     const { queue, byId } = stateRef.current;
-    const next = byId[queue[queue.indexOf(endedId) + 1]];
-    if (queue.includes(endedId) && next) streamItem(next); else streamingRef.current?.stop();
+    const startById = async (id, position) => {
+      const item = byId[id];
+      if (!item) return { ok: false, error: 'UNKNOWN_MEDIA' };
+      const started = await streamItem(item);
+      if (!started.ok) return { ok: false, error: 'FAILED' };
+      if (position) await live.api.source('seek', position);
+      return { ok: true };
+    };
+    switch (type) {
+      case 'PLAY':
+        if (payload.mediaId && payload.mediaId !== nowId) return startById(payload.mediaId, payload.position);
+        if (!nowId) return queue.length ? startById(queue[0], payload.position) : { ok: false, error: 'NOTHING_PLAYING' };
+        { const r = await live.api.source('play'); if (r.ok && payload.position != null) await live.api.source('seek', payload.position); return r; }
+      case 'PAUSE': return live.api.source('pause');
+      case 'SEEK': return live.api.source('seek', payload.position);
+      case 'STOP': await live.stop(); return { ok: true };
+      case 'NEXT': case 'PREVIOUS': {
+        const step = resolveRelative({ queue, currentId: nowId, delta: type === 'NEXT' ? 1 : -1, position: live.api.getSource().position });
+        if (step.action === 'play') return startById(step.id);
+        if (step.action === 'restart') return live.api.source('seek', 0);
+        return { ok: false, error: step.error };
+      }
+      default: return { ok: false, error: 'UNSUPPORTED' };
+    }
   }, [streamItem]);
 
-  const streaming = useControllerStreaming({ socket, paired, onMediaEnded: handleMediaEnded });
+  /** Commands arriving from the player. */
+  const handleRemoteCommand = useCallback(async (msg) => {
+    const route = routeOf(msg.type);
+    if (route === 'source') return executeSource(msg.type, msg.payload);
+    if (route === 'query') { streamingRef.current.api.sendStatus(); return { ok: true }; }
+    return { ok: false, error: 'WRONG_TARGET' }; // SET_VOLUME / MUTE belong to the player
+  }, [executeSource]);
+
+  // Local buttons: source commands run here, output commands are sent to the player.
+  const control = useMemo(() => ({
+    run: async (type, payload) => { const r = await executeSource(type, payload); if (!r.ok) setStreamError(describeCommandError(r.error)); else setStreamError(''); return r; },
+    output: async (type, payload) => { const r = await streamingRef.current.api.output(type, payload); if (!r.ok) setStreamError(describeCommandError(r.error)); return r; }
+  }), [executeSource]);
+
+  // When a video/audio finishes, continue with the next queued item (or stop at the end).
+  const handleMediaEnded = useCallback(async (endedId) => {
+    const { queue } = stateRef.current;
+    const step = resolveRelative({ queue, currentId: endedId, delta: 1 });
+    if (queue.includes(endedId) && step.action === 'play') executeSource('NEXT'); else streamingRef.current?.stop();
+  }, [executeSource]);
+
+  const streaming = useControllerStreaming({ socket, paired, onMediaEnded: handleMediaEnded, onCommand: handleRemoteCommand });
   streamingRef.current = streaming;
   const streamingId = streaming.snapshot.nowStreaming?.id ?? null;
   const inputRef = useRef(null);
@@ -86,6 +143,13 @@ export default function MediaLibrary({ socket, paired }) {
 
       <StreamBar paired={paired} snapshot={streaming.snapshot} stats={streaming.stats} busy={streamBusy} error={streamError}
         hasQueue={queueItems.length > 0} onStreamQueue={() => streamItem(queueItems[0])} onStop={streaming.stop} />
+
+      {streaming.snapshot.nowStreaming && (
+        <RemoteControl mediaId={streaming.snapshot.nowStreaming.id} getSource={streaming.api.getSource} playerStatus={streaming.playerStatus}
+          onPlay={() => control.run('PLAY')} onPause={() => control.run('PAUSE')} onSeek={(position) => control.run('SEEK', { position })}
+          onNext={() => control.run('NEXT')} onPrevious={() => control.run('PREVIOUS')}
+          onVolume={(volume) => control.output('SET_VOLUME', { volume })} onMute={(muted) => control.output('MUTE', { muted })} />
+      )}
 
       {notice && <div className="lib-notice" role="status">{notice}<button type="button" className="icon-ghost" onClick={() => setNotice('')} aria-label="Dismiss"><X size={14} /></button></div>}
 

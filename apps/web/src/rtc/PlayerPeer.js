@@ -1,12 +1,13 @@
-import { CONTROL_LABEL, parseControlMessage } from './protocol.js';
+import { CONTROL_LABEL } from './protocol.js';
+import { ControlChannel } from './ControlChannel.js';
 
 /** Player side: always the answerer. Receives tracks and the control channel from the controller. */
 export class PlayerPeer {
-  #signaling; #pc; #onChange; #onStream; #onMeta;
+  #signaling; #pc; #onChange; #onStream; #onMeta; #control = null;
   #pendingCandidates = []; #closed = false; #fallbackStream = null;
   #connection = 'new'; #ice = 'new'; #error = '';
 
-  constructor({ signaling, iceServers, onChange, onStream, onMeta }) {
+  constructor({ signaling, iceServers, onChange, onStream, onMeta, onCommand, onSourceStatus }) {
     this.#signaling = signaling;
     this.#onChange = onChange;
     this.#onStream = onStream;
@@ -21,7 +22,12 @@ export class PlayerPeer {
     };
     pc.ondatachannel = (event) => {
       if (event.channel.label !== CONTROL_LABEL) { event.channel.close(); return; } // ignore unknown channels
-      event.channel.onmessage = (e) => { const msg = parseControlMessage(e.data); if (msg) this.#onMeta(msg); };
+      this.#control?.close();
+      this.#control = new ControlChannel(event.channel, {
+        onCommand: (msg) => onCommand?.(msg) ?? { ok: false, error: 'UNSUPPORTED' },
+        onStatus: (payload) => onSourceStatus?.(payload),
+        onMeta: (msg) => this.#onMeta(msg)
+      }, { prefix: 'p' });
     };
     pc.onicecandidate = (event) => {
       this.#signaling.send({ type: 'candidate', candidate: event.candidate ? event.candidate.toJSON() : null }).catch(() => {});
@@ -34,7 +40,12 @@ export class PlayerPeer {
 
   get pc() { return this.#pc; }
 
+  send(message) { return this.#control ? this.#control.send(message) : false; }
+  /** Ask the controller (which owns the media) to do something; resolves { ok, error? }. */
+  request(type, payload) { return this.#control ? this.#control.request(type, payload) : Promise.resolve({ ok: false, error: 'NOT_CONNECTED' }); }
+
   close() {
+    this.#control?.close();
     this.#closed = true;
     try { this.#pc.close(); } catch { /* already closed */ }
     this.#signaling.dispose();

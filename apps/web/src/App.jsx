@@ -178,7 +178,7 @@ export default function App() {
         <div className="feature"><span><ShieldCheck size={18} /></span><div><b>Private by design</b><small>Your media stays on your devices</small></div></div>
         <div className="feature"><span><Wifi size={18} /></span><div><b>Local network first</b><small>Start with devices on the same Wi-Fi</small></div></div>
       </section>}
-      <footer><span>MEDIALINK</span><span>PHASE 3 · WEBRTC STREAMING · 0.3.0</span></footer>
+      <footer><span>MEDIALINK</span><span>PHASE 4 · REMOTE CONTROL · 0.4.0</span></footer>
     </main>
   );
 }

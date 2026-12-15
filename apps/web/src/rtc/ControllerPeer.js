@@ -1,9 +1,11 @@
-import { CONTROL_LABEL, streamStarted, streamStopped } from './protocol.js';
+import { CONTROL_LABEL, status, streamStarted, streamStopped } from './protocol.js';
+import { ControlChannel } from './ControlChannel.js';
 import { createCapture } from './capture.js';
 
 const MAX_VIDEO_BITRATE = 6_000_000;   // generous for a LAN; the browser still adapts to the network
 const DISCONNECT_GRACE_MS = 4000;
 const MAX_ICE_RESTARTS = 3;
+const STATUS_INTERVAL_MS = 1000;
 
 /**
  * Controller side of the connection. The controller is always the offerer.
@@ -13,7 +15,8 @@ const MAX_ICE_RESTARTS = 3;
  * <video> keeps the same MediaStream. Renegotiation only happens for the first offer and ICE restarts.
  */
 export class ControllerPeer {
-  #signaling; #iceServers; #onChange; #onMediaEnded;
+  #signaling; #iceServers; #onChange; #onMediaEnded; #onCommand; #onPlayerStatus;
+  #control = null; #statusTimer = null;
   #pc = null; #channel = null; #localStream = null;
   #videoSender = null; #audioSender = null;
   #capture = null; #nowStreaming = null; #lastControl = null;
@@ -21,7 +24,9 @@ export class ControllerPeer {
   #restarts = 0; #disconnectTimer = null; #closed = false; #lock = Promise.resolve();
   #connection = 'new'; #ice = 'new'; #error = '';
 
-  constructor({ signaling, iceServers, onChange, onMediaEnded }) {
+  constructor({ signaling, iceServers, onChange, onMediaEnded, onCommand, onPlayerStatus }) {
+    this.#onCommand = onCommand;
+    this.#onPlayerStatus = onPlayerStatus;
     this.#signaling = signaling;
     this.#iceServers = iceServers;
     this.#onChange = onChange;
@@ -57,6 +62,7 @@ export class ControllerPeer {
       this.#applyBitrate();
       this.#nowStreaming = { id: item.id, kind: item.kind, title: item.title };
       this.#sendControl(streamStarted(this.#nowStreaming));
+      this.broadcastStatus();
       this.#emit();
       return pc;
     });
@@ -68,11 +74,56 @@ export class ControllerPeer {
       await this.#detachCapture();
       this.#nowStreaming = null;
       this.#sendControl(streamStopped());
+      this.broadcastStatus();
       this.#emit();
     });
   }
 
+  /* ---------- Phase 4: source control (this device owns the media clock) ---------- */
+
+  /** action: 'play' | 'pause' | 'seek'. Resolves { ok, error? }. */
+  async sourceControl(action, value) {
+    const capture = this.#capture;
+    if (!capture || !this.#nowStreaming) return { ok: false, error: 'NOTHING_PLAYING' };
+    const el = capture.element;
+    if (!el) return action === 'seek' ? { ok: false, error: 'NOT_SEEKABLE' } : { ok: true }; // images are always "playing"
+    try {
+      if (action === 'play') await el.play();
+      else if (action === 'pause') el.pause();
+      else if (action === 'seek') {
+        if (!Number.isFinite(el.duration)) return { ok: false, error: 'NOT_SEEKABLE' };
+        el.currentTime = Math.min(Math.max(0, value), el.duration);
+      } else return { ok: false, error: 'UNSUPPORTED' };
+    } catch (error) {
+      return { ok: false, error: error?.name === 'NotAllowedError' ? 'BLOCKED' : 'FAILED' };
+    }
+    this.broadcastStatus();
+    return { ok: true };
+  }
+
+  getSourceStatus() {
+    const playing = this.#nowStreaming;
+    const el = this.#capture?.element;
+    if (!playing) return { state: 'idle', mediaId: null, kind: null, position: 0, duration: null, buffering: false };
+    if (!el) return { state: 'playing', mediaId: playing.id, kind: playing.kind, position: null, duration: null, buffering: false };
+    return {
+      state: el.ended ? 'ended' : el.paused ? 'paused' : 'playing',
+      mediaId: playing.id, kind: playing.kind,
+      position: el.currentTime,
+      duration: Number.isFinite(el.duration) ? el.duration : null,
+      buffering: !el.paused && !el.ended && el.readyState < 3
+    };
+  }
+
+  /** Push the source status to the player now (also runs every second while streaming). */
+  broadcastStatus() { this.#control?.send(status('controller', this.getSourceStatus())); }
+
+  /** Send a command to the player and wait for its ACK (SET_VOLUME / MUTE live there). */
+  request(type, payload) { return this.#control ? this.#control.request(type, payload) : Promise.resolve({ ok: false, error: 'NOT_CONNECTED' }); }
+
   close() {
+    clearInterval(this.#statusTimer);
+    this.#control?.close();
     this.#closed = true;
     clearTimeout(this.#disconnectTimer);
     this.#capture?.dispose(); this.#capture = null;
@@ -118,7 +169,12 @@ export class ControllerPeer {
     this.#audioSender = pc.addTransceiver('audio', { direction: 'sendonly', streams: [this.#localStream] }).sender;
 
     this.#channel = pc.createDataChannel(CONTROL_LABEL, { ordered: true });
-    this.#channel.onopen = () => { if (this.#lastControl) this.#channel.send(JSON.stringify(this.#lastControl)); this.#emit(); };
+    this.#control = new ControlChannel(this.#channel, {
+      onCommand: (msg) => this.#onCommand?.(msg) ?? { ok: false, error: 'UNSUPPORTED' },
+      onStatus: (payload) => this.#onPlayerStatus?.(payload)
+    }, { prefix: 'c' });
+    this.#statusTimer = setInterval(() => { if (this.#nowStreaming) this.broadcastStatus(); }, STATUS_INTERVAL_MS);
+    this.#channel.onopen = () => { if (this.#lastControl) this.#control.send(this.#lastControl); this.broadcastStatus(); this.#emit(); };
     this.#channel.onclose = () => this.#emit();
 
     pc.onicecandidate = (event) => {
@@ -177,7 +233,7 @@ export class ControllerPeer {
 
   #sendControl(message) {
     this.#lastControl = message;
-    if (this.#channel?.readyState === 'open') this.#channel.send(JSON.stringify(message));
+    this.#control?.send(message);
   }
 
   #applyBitrate() {

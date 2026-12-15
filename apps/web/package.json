@@ -1,13 +1,13 @@
 {
   "name": "@medialink/web",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
     "build": "vite build",
     "preview": "vite preview --host 0.0.0.0",
-    "test": "node --test src/media/mediaTypes.test.js src/media/libraryReducer.test.js src/rtc/quality.test.js src/config/signalingUrl.test.js"
+    "test": "node --test src/media/mediaTypes.test.js src/media/libraryReducer.test.js src/rtc/quality.test.js src/rtc/protocol.test.js src/media/playbackNav.test.js src/config/signalingUrl.test.js"
   },
   "dependencies": {
     "@vitejs/plugin-react": "^4.3.4",

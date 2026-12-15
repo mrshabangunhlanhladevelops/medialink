@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createSignaling } from '../rtc/signaling.js';
 import { ControllerPeer } from '../rtc/ControllerPeer.js';
 import { startStatsPolling } from '../rtc/stats.js';
@@ -7,9 +7,12 @@ import { getAdapterFor } from '../media/adapters/index.js';
 const IDLE = { connection: 'new', ice: 'new', channelOpen: false, nowStreaming: null, error: '' };
 
 /** Controller-side streaming: owns the ControllerPeer, stats polling and teardown. */
-export function useControllerStreaming({ socket, paired, onMediaEnded }) {
+export function useControllerStreaming({ socket, paired, onMediaEnded, onCommand }) {
   const [snapshot, setSnapshot] = useState(IDLE);
   const [stats, setStats] = useState(null);
+  const [playerStatus, setPlayerStatus] = useState(null); // what the player reports: volume, muted, buffering...
+  const commandRef = useRef(onCommand);
+  commandRef.current = onCommand;
   const peerRef = useRef(null);
   const peerPromise = useRef(null);
   const stopStats = useRef(null);
@@ -19,7 +22,7 @@ export function useControllerStreaming({ socket, paired, onMediaEnded }) {
   const teardown = useCallback(() => {
     stopStats.current?.(); stopStats.current = null;
     peerRef.current?.close(); peerRef.current = null; peerPromise.current = null;
-    setSnapshot(IDLE); setStats(null);
+    setSnapshot(IDLE); setStats(null); setPlayerStatus(null);
   }, []);
 
   useEffect(() => { if (!paired) teardown(); }, [paired, teardown]);
@@ -33,7 +36,9 @@ export function useControllerStreaming({ socket, paired, onMediaEnded }) {
         const peer = new ControllerPeer({
           signaling, iceServers: config.iceServers,
           onChange: setSnapshot,
-          onMediaEnded: (id) => endedRef.current?.(id)
+          onMediaEnded: (id) => endedRef.current?.(id),
+          onCommand: (msg) => commandRef.current?.(msg),
+          onPlayerStatus: setPlayerStatus
         });
         peerRef.current = peer;
         return peer;
@@ -56,5 +61,13 @@ export function useControllerStreaming({ socket, paired, onMediaEnded }) {
 
   const stop = useCallback(async () => { try { await peerRef.current?.stop(); } catch { /* ignore */ } }, []);
 
-  return { snapshot, stats, start, stop, canStream: Boolean(socket && paired) };
+  // Thin facade over the peer for the command layer (kept stable so callbacks can capture it).
+  const api = useMemo(() => ({
+    source: async (action, value) => (peerRef.current ? peerRef.current.sourceControl(action, value) : { ok: false, error: 'NOTHING_PLAYING' }),
+    output: (type, payload) => (peerRef.current ? peerRef.current.request(type, payload) : Promise.resolve({ ok: false, error: 'NOT_CONNECTED' })),
+    getSource: () => (peerRef.current ? peerRef.current.getSourceStatus() : { state: 'idle', mediaId: null, kind: null, position: 0, duration: null, buffering: false }),
+    sendStatus: () => peerRef.current?.broadcastStatus()
+  }), []);
+
+  return { snapshot, stats, playerStatus, start, stop, api, canStream: Boolean(socket && paired) };
 }

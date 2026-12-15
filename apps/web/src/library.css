@@ -144,3 +144,22 @@
 .player-info b{display:block;font-size:13px;color:#f4f6fb}.player-info small{display:block;margin-top:3px;font-size:11px;color:#b3bdd2}
 .player-tools{display:flex;gap:4px}.player-tools .icon-ghost{color:#fff}
 .player-bar{display:flex;justify-content:center;gap:12px;margin:6px 0 10px}
+
+/* ---------- Phase 4: remote control ---------- */
+.remote{display:flex;flex-wrap:wrap;align-items:center;gap:12px 28px;margin:-4px 0 14px;padding:12px 16px;border-radius:13px;border:1px solid #42cba333;background:linear-gradient(145deg,#142a2c,#101827)}
+.transport{flex:1 1 320px;display:flex;flex-direction:column;gap:6px;min-width:0}
+.transport-seek{display:flex;align-items:center;gap:10px;font-size:11px;color:#9da8bd;font-variant-numeric:tabular-nums}
+.transport-seek input[type=range]{flex:1;min-width:0}
+.transport-buttons{display:flex;justify-content:center;align-items:center;gap:10px}
+.transport-buttons button,.remote-volume button{display:grid;place-items:center;width:38px;height:38px;border-radius:50%;border:1px solid #ffffff1f;background:#ffffff0c;color:#e6ebf7;cursor:pointer;padding:0}
+.transport-buttons button.play{width:46px;height:46px;background:#56d5a0;border-color:#56d5a0;color:#07281d}
+.transport-buttons button:disabled{opacity:.4;cursor:not-allowed}
+.remote-volume{display:flex;align-items:center;gap:10px;flex:0 1 230px;font-size:11px;color:#9da8bd}
+.remote-volume input{flex:1;min-width:0}.remote-volume span{width:34px;text-align:right;font-variant-numeric:tabular-nums}
+.remote input[type=range],.player-hud input[type=range]{accent-color:#56d5a0}
+.player-paused{position:absolute;top:14px;right:14px;padding:4px 11px;border-radius:7px;background:#050810c0;color:#e8c27f;font-size:11px;font-weight:700;letter-spacing:.8px;text-transform:uppercase}
+.player-hud .transport{margin-top:8px;max-width:520px}
+.player-hud .transport-buttons{justify-content:flex-start}
+.player-hud .transport-buttons button{background:#ffffff14;color:#fff}.player-hud .transport-buttons button.play{background:#56d5a0;color:#07281d}
+.player-tools{align-items:center}.player-volume{width:90px}
+@media(max-width:650px){.player-volume{display:none}.remote{padding:12px}}
